@@ -43,3 +43,29 @@ TeLor3 = eLORETA(K, 1, C; verbose=false)  # data-driven eLORETA with α=1
     @test psfLocError(K, TeLor2) == 0
     @test psfLocError(K, TeLor3) == 0
 end;
+
+@testset "Testing cd2sm...                        " begin
+    x = [1.0, 1.0, 1.0, 2.0, 3.0, 4.0]
+    @test cd2sm(x) ≈ [3.0, 29.0]
+end;
+
+@testset "Testing cov2voxcov...                   " begin
+    T = randn(9, 6)
+    C = randn(6, 6)
+    C = Hermitian(C+C')
+    out = cov2voxcov(T, C)
+    @test   norm(out[1]-T[1:3, :]*C*T[1:3, :]') + 
+            norm(out[2]-T[4:6, :]*C*T[4:6, :]') +
+            norm(out[3]-T[7:9, :]*C*T[7:9, :]') < 1e9
+end;
+
+@testset "Testing cov2cd...                       " begin
+    T = randn(9, 6)
+    C = randn(6, 6)
+    C = Hermitian(C+C')
+    out = cov2cd(T, C)
+    
+    testout = [T[i, :]' * C * T[i, :] for i=1:9]
+
+    @test norm(out-testout) < 1e9
+end;
