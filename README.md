@@ -11,7 +11,7 @@
 
 # Xloreta
 
-This is a pure-[julia](https://julialang.org/) 100%-human package for computing, testing and using human EEG 
+This is a simple and efficient pure-[julia](https://julialang.org/) 95%-human package for computing, testing and using human EEG 
 (Electroencephalography) inverse solutions of the *Minimum Norm* family. Particularly, it implements the following vector-type distributed inverse solutions:
 - *weighted minimum norm* — see [^1] for a review,
 - *standardized Low-Resolution Electromagnetic Tomography* (sLORETA) [^2],
@@ -129,6 +129,8 @@ The package exports the following functions:
 |:---------|:---------|
 | [centeringMatrix](#centeringmatrix)   | common average reference operator (alias: ℌ)   |
 | [cd2sm](#cd2sm)                       | compute the squared magnitude of the current density given a current density vector |
+| [cov2voxcov](#cov2voxcov)             | compute the voxel covariance (or co-spectra) given a covariance (or co-spectra) in the sensor space |
+| [cov2cd](#cov2cd)                     | compute the current density given a covariance (or co-spectra) |
 | [psfLocError](#psflocerror)           | point spread function localization error   |
 | [psfErrors](#psferrors)               | point spread function localization, spread and equalization errors |
 | [minnorm](#minnorm)                   | compute minimum norm transfer matrix (model and data-driven) |
@@ -170,17 +172,79 @@ Return the n×n centering matrix.
 ### cd2sm
 
 ```julia
-function cd2sm(j::Vector{R}) where R<:Real
+# method 1.
+function cd2sm(j::AbstractVector{R}) where R<:Real
+
+# method 2.
+function cd2sm(J::AbstractMatrix{R}) where R<:Real
+
 ```
 
 > 'cd2sm' stands for 'current density to squared magnitude'. 
 
-Return the current density squared magnitude vector comprised of 1/3 of the elements of the input current density vector `j`. The current density vector `j` holds successively the triplets (x, y, z). Return the successive sums (x²+y²+z²) for each triplet.
+**Method 1.**
+
+Return the current density squared magnitude vector comprised of 1/3 of the elements of the input current density vector `j` ∈ ℝ³ᵖ. 
+The current density vector `j` holds successively the triplets (x, y, z), one triplet for each voxel. 
+Return the successive sums (x²+y²+z²) for each triplet, a vector ∈ ℝᵖ.
 
 The input vector `j` may contain any exact multiple of 3 number of elements.
 
+For computing `j`, see the the problem statement here above.
+
+**Method 2.**
+
+As method 1, but given an input matrix `J` ∈ ℝ³ᵖ×ˢ holding an arbitrary number `s` of current density vectors ( e.g., time samples).
+The same operation is repeated for all the `s` columns of the input matrix.
+Return a matrix ∈ ℝᵖ×ˢ.
+
 > [!NOTE] 
 > Typically, the squared magnitude of the current density is the quantity of interest in neuroimaging studies.
+> The input vectors are in general time samples, for example in the case of event-related potentials
+> or the columns of the mixing matrix when using blind source separation.
+
+See also [cov2cd](#cov2cd).
+
+[▲ API index](#-api)
+
+[▲ index](#-index)
+
+---
+### cov2voxcov
+
+```julia
+function cov2voxcov(T::AbstractMatrix{R}, C::Union{Symmetric{R}, Hermitian{R}}) where R<:Real
+```
+
+> 'cov2voxcov' stands for 'covariance to voxel covariance'. 
+
+Given a transfer matrix `T` ∈ ℝ³ᵖ×ⁿ and a covariance matrix or Fourier co-spectral (real) matrix `C` ∈ ℝⁿ×ⁿ (in the sensor space),
+return an [HermitianVector](https://marco-congedo.github.io/PosDefManifold.jl/stable/MainModule/#%E2%84%8DVector-type) holding the 3p x 3 covariance matrices in the source space, one for each voxel. Those are the 3 x 3 diagonal blocks of 𝐓 𝐂 𝐓ᵀ. Each matrix is an 
+[Hermitian](https://docs.julialang.org/en/v1/stdlib/LinearAlgebra/#LinearAlgebra.Hermitian) julia type.
+
+The trace of each matrix in the output is the squared magnitude for the p*th* voxel.
+
+See also [cd2sm](#cd2sm), [cov2cd](#cov2cd).
+
+[▲ API index](#-api)
+
+[▲ index](#-index)
+
+---
+### cov2cd
+
+```julia
+function cov2cd(T::AbstractMatrix{R}, C::Union{Hermitian{R}, Symmetric{R}}) where R<:Real
+```
+
+> 'cov2cd' stands for 'covariance to current density'. 
+
+Given a transfer matrix `T` ∈ ℝ³ᵖ×ⁿ and a covariance matrix or Fourier co-spectral (real) matrix `C` ∈ ℝⁿ×ⁿ (in the sensor space),
+return the current density vector, i.e., the vector holding the 3p current densities.
+
+This is the diagonal of 𝐓 𝐂 𝐓ᵀ, that is, the stacked diagonals of the matrices returned by [cov2voxcov](#cov2voxcov).
+
+In order to compute the squared magnitude of the output, which is usually the quantity of interest, pass the output to [cd2sm](#cd2sm).
 
 [▲ API index](#-api)
 
@@ -191,7 +255,7 @@ The input vector `j` may contain any exact multiple of 3 number of elements.
 ### psfLocError
 
 ```julia
-psfLocError(K::Matrix{R}, T::Matrix{R}) where R<:Real
+psfLocError(K::AbstractMatrix{R}, T::AbstractMatrix{R}) where R<:Real
 ```
 
 > 'psfLocError' stands for 'point spread functions Localization Error'
@@ -209,7 +273,7 @@ Any time you create a sLORETA or eLORETA transfer matrix `T` for a given leadfie
 ### psfErrors
 
 ```julia
-function psfErrors(K::Matrix{R}, T::Matrix{R}) where R<:Real
+function psfErrors(K::AbstractMatrix{R}, T::AbstractMatrix{R}) where R<:Real
 ```
 > 'psfErrors' stands for 'point spread function Errors'
 
@@ -231,10 +295,10 @@ Given a n × 3p leadfield matrix `K` and an associated 3p × n transfer matrix `
 ### minNorm
 
 ```julia
-function minNorm(K::Matrix{R},
+function minNorm(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven;
-                 W::Union{Vector{R}, Nothing}=nothing) where R<:Real
+                 W::Union{AbstractVector{R}, Nothing}=nothing) where R<:Real
 ```
 
 Given a n × 3p leadfield matrix, where n is the number of electrodes and 3p is the number of p voxels times 3 (the x, y, z source components),
@@ -263,7 +327,7 @@ equal to `:modelDriven` (default), as a weighted data-driven solution is not def
 ### sLORETA
 
 ```julia
-function sLORETA(K::Matrix{R},
+function sLORETA(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven) where R<:Real
 ```
@@ -291,7 +355,7 @@ data-driven solution, which is similar (actually better) to the linearly constra
 ### eLORETA
 
 ```julia
-function eLORETA(K::Matrix{R},
+function eLORETA(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven,
                  tol::Real=0.0;
@@ -325,7 +389,7 @@ to vanish for about half the significant digits.
 
 ## 💡 Examples
 
-To use this package, all you will need is here below, where it is understood that you replace the example data matrix `X` and the leadfield matrix `K` with your own data and a valid leadfield. To access standard leadfields, see [Leadfields.jl](https://github.com/Marco-Congedo/Leadfields.jl). To visualize the data, see [CortexPlot.jl](https://github.com/Marco-Congedo/CortexPlot.jl).
+In these examples, it is understood that you replace the example data matrix `X` and the leadfield matrix `K` with your own data and a valid leadfield. To access standard leadfields, see [Leadfields.jl](https://github.com/Marco-Congedo/Leadfields.jl). To visualize the data, see [CortexPlot.jl](https://github.com/Marco-Congedo/CortexPlot.jl).
 
 ```julia
 using Xloreta, LinearAlgebra
@@ -345,7 +409,7 @@ weights=abs.(randn(3p))
 # - - -
 
 # sample covariance matrix of the random EEG data
-C=Symmetric((1/s)*(X'*X))
+C=Hermitian((1/s)*(X'*X))
 
 Tmn1 = minNorm(K, 1)    # unweighted model-driven min norm with α=1
 Tmn2 = minNorm(K, 10)   # unweighted model-driven min norm with α=10
@@ -362,6 +426,18 @@ TeLor3 = eLORETA(K, 1, C)  # data-driven eLORETA with α=1
 
 # test the transfer matrix you create
 psfLocError(K, TeLor1) == 0 ? println("OK") : println("Error")
+
+# Compute the squared magnitude of the current density in the time domain
+J = cd2sm(TeLor1 * X')
+
+# Compute the voxel covariance matrices
+voxC = cov2voxcov(TeLor1, C)
+
+# Compute the average squared magnitude of the current density from the covariance
+# Using a Fourier co-spectra instead of C one can compute the squared magnitude in the frequency domain.
+# For computing co-spectra (the real part of the cross-spectra), see FourierAnalysis.jl.
+J = cov2cd(TeLor1, C)
+
 ```
 
 [▲ index](#-index)

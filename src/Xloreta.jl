@@ -3,24 +3,17 @@
 # Feb 2026 (First version Nov 2019)
 # Copyright Marco Congedo, CNRS, University Grenoble Alpes.
 
-# ¤-¤-¤-¤-¤-¤-¤-¤ CONTENT ¤-¤-¤-¤-¤-¤-¤-¤ #
-
-# centeringMatrix   | common average reference operator (alias: ℌ)
-# cd2sm             | current density vector given a current vector
-# psfLocError       | point spread function localization error
-# psfErrors         |
-# minnorm           | minimum norm transformation Matrix
-# sLORETA           | sLORETA transformation Matrix
-# eLORETA           | eLORETA transformation Matrix
-
 module Xloreta
 
 using LinearAlgebra, Statistics
-using PrecompileSignatures: @precompile_signatures
+
+const HermitianVector = Vector{Hermitian} # declared here for not using PosDefManifold.jl
 
 export
     centeringMatrix, ℌ,
     cd2sm,
+    cov2voxcov,
+    cov2cd,
     psfLocError,
     psfErrors,
     minNorm,
@@ -37,20 +30,84 @@ centeringMatrix(Ne::Int) = I-1/Ne*(ones(Ne)*ones(Ne)')
 
 # 'current density to squared magnitude'
 # return the current density squared magnitude vector (x²+y²+z²) given a current vector
-# holding a number of elements multiple of 3.
-cd2sm(c::Vector{R}) where R<:Real =
-    if rem(length(c), 3)≠0
-        @warn "function `cd2sm`: the length of the input vector is not a mutiple of 3." length(c)
-    else
-        [c[(i-1)*3+1]^2 + c[(i-1)*3+2]^2 + c[(i-1)*3+3]^2 for i = 1:length(c)÷3]
+# holding a number of elements multiple of 3, the successive triplets x,y,z, one for each voxel.
+function cd2sm(c::AbstractVector{R}) where {R<:Real}
+    n = length(c)
+    n % 3 != 0 && throw(ArgumentError("Xloreta.jl, function `cd2sm`: the length of the input vector is not a multiple of 3."))
+
+    m = reshape(c, 3, :)
+    return vec(sum(abs2, m; dims=1))
+end
+
+# As above, but given an input matrix with 3*voxels rows and an arbitrary number of columns (e.g., time samples).
+# The same operation is repeated for all columns of the input matrix.
+# Return a matrix of dimension voxels x #columns
+function cd2sm(V::AbstractMatrix{R}) where {R<:Real}
+    n, ncols = size(V)
+    n % 3 != 0 && throw(ArgumentError("Xloreta.jl, function `cd2sm`: the number of rows of the input matrix is not a multiple of 3."))
+
+    voxels = n ÷ 3
+    M = reshape(V, 3, voxels, ncols)                 # zero-copy 3-D view
+    return dropdims(sum(abs2, M; dims = 1); dims = 1) # 1×nvox×ncols → nvox×ncols, no copy
+end
+
+
+# Given the (nvoxels*3 x n) transfer matrix T and a nxn covariance matrix or cospectral matrix (real),
+# return the nvoxels-vector holding the 3x3 covariance matrices in the source space.
+function cov2voxcov(T::AbstractMatrix{R}, C::Union{Symmetric{R}, Hermitian{R}}) where {R<:Real}
+
+    n = size(T, 2)
+    m = size(T, 1)
+
+    m % 3 == 0 || throw(ArgumentError("Xloreta.jl, cov2voxcov function: The number of rows of T must be a multiple of 3."))
+
+    size(C) == (n, n) || throw(DimensionMismatch("Xloreta.jl, cov2voxcov function: Incompatible dimensions of T and C."))
+
+    vox = m ÷ 3
+    TC = T * C                              # one big GEMM: rows 3i-2:3i of TC are Ti*C
+
+    result = HermitianVector(undef, vox)    # Vector{Hermitian}
+
+    @inbounds for i in 1:vox
+        r   = 3i-2:3i
+        TiC = @view TC[r, :]
+        Ti  = @view T[r, :]
+        Si  = Matrix{R}(undef, 3, 3)
+        mul!(Si, TiC, Ti')                  # Si = Ti*C*Ti', no 3×n temporary
+        result[i] = Hermitian(Si, :U)       # wraps Si without copying
     end
+
+    return result
+end
+
+# given a 3*voxels x n transfer matrix T and a covariance or co-spectral matrix (real),
+# compute the vector in the diagonal of T * C* T'.
+# This is the current density vector given a covariance or co-spectral matrix.
+function cov2cd(T::AbstractMatrix{R}, C::Union{Hermitian{R}, Symmetric{R}}) where {R<:Real}
+
+    m, n = size(T)
+    size(C) == (n, n) || throw(DimensionMismatch("Xloreta.jl, function cov2cd: incompatible dimensions of T and C."))
+
+    TC = T * C
+    result = zeros(R, m)
+
+    @inbounds for j in 1:n
+        @simd for i in 1:m
+            result[i] += TC[i, j] * T[i, j]
+        end
+    end
+
+    return result
+end
+
+#J = hcat(( tr.(sourceCovs(T, real(𝐂.y[f]))) for f = 1:f2b(40, sr, sr))...)
 
 
 # 'point spread function Localization Error'
 # return the number of localization errors obtained by point spread functions
 # given a leadfield matrix `K` and a corresponding transformation matrix `T`.
 # For each column of the leadfield
-psfLocError(K::Matrix{R}, T::Matrix{R}) where R<:Real =
+psfLocError(K::AbstractMatrix{R}, T::AbstractMatrix{R}) where R<:Real =
     sum(findmax(cd2sm(T*K[:, i]))[2]≠(i-1)÷3+1 for i = 1:size(K, 2))
 
 # 'point spread function Errors'
@@ -62,7 +119,7 @@ psfLocError(K::Matrix{R}, T::Matrix{R}) where R<:Real =
 #           log(sum of cd everywhere/cd in the test location)
 # 3) Equalization errors (Float)
 #           uncorrected variance of the cd across all locations
-function psfErrors(K::Matrix{R}, T::Matrix{R}) where R<:Real
+function psfErrors(K::AbstractMatrix{R}, T::AbstractMatrix{R}) where R<:Real
     Nv✖3 = size(K, 2)
     loc=Vector{Bool}(undef, Nv✖3)
     spr=Vector{Float64}(undef, Nv✖3)
@@ -90,10 +147,10 @@ end
 # defined.
 # NB if passed as a matrix, `C` must be non-singular. No check is performed.
 # NB the columns of the leadfield matrix must be centered (common average ref.)
-function minNorm(K::Matrix{R},
+function minNorm(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven;
-                 W::Union{Vector{R}, Nothing}=nothing) where R<:Real
+                 W::Union{AbstractVector{R}, Nothing}=nothing) where R<:Real
 
     Ne, Nv✖3 = size(K)
     if W isa Vector{R}
@@ -132,7 +189,7 @@ end
 # data-driven solution (similar to the linearly constrained min var beamformer).
 # NB if passed as a matrix, `C` must be non-singular. No check is performed.
 # NB the columns of the leadfield matrix must be centered (common average ref.)
-function sLORETA(K::Matrix{R},
+function sLORETA(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven) where R<:Real
     (Ne, Nv✖3), Nv = size(K), size(K, 2)÷3
@@ -164,7 +221,7 @@ end
 # to vanish for about half the significant digits.
 # NB if passed as a matrix, `C` must be non-singular. No check is performed.
 # NB the columns of the leadfield matrix must be centered (common average ref.)
-function eLORETA(K::Matrix{R},
+function eLORETA(K::AbstractMatrix{R},
                  α::Real=0.,
                  C::Union{Symbol, Symmetric{R}, Hermitian{R}}=:modelDriven,
                  tol::Real=0.;
@@ -222,7 +279,5 @@ function eLORETA(K::Matrix{R},
     end
     return T
 end
-
-@precompile_signatures(Xloreta)
 
 end # module
